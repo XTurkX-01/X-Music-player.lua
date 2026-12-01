@@ -1092,6 +1092,7 @@ local HS = game:GetService("HttpService")
 local CAS = game:GetService("ContextActionService")
 local SoundService = game:GetService("SoundService")
 local ContentProvider = game:GetService("ContentProvider")
+if not game:IsLoaded() then game.Loaded:Wait() end
 local LP = Players.LocalPlayer
 
 pcall(function() if getgenv and getgenv().XMP_Kill then getgenv().XMP_Kill() end end)
@@ -1117,23 +1118,54 @@ S.lang = detectLang()
 pcall(function()
 	if isfile and isfile(FILE) then
 		for k, v in pairs(HS:JSONDecode(readfile(FILE))) do
-			if (k == "opt" or k == "eq") and type(v) == "table" then
-				for kk, vv in pairs(v) do S[k][kk] = vv end
-			else
+			if k == "opt" or k == "eq" then
+				if type(v) == "table" then
+					for kk, vv in pairs(v) do if type(vv) == type(S[k][kk]) then S[k][kk] = vv end end
+				end
+			elseif S[k] == nil or type(S[k]) == type(v) then
 				S[k] = v
 			end
 		end
 	end
 end)
 if not I18N[S.lang] then S.lang = "en" end
+do -- bozuk / eski kayıt verisini temizle
+	local function songs(list)
+		local out = {}
+		if type(list) == "table" then
+			for _, s in ipairs(list) do
+				if type(s) == "table" and type(s[1]) == "string" and tonumber(s[2]) then out[#out + 1] = s end
+			end
+		end
+		return out
+	end
+	S.queue, S.hist, S.custom = songs(S.queue), songs(S.hist), songs(S.custom)
+	local lists = {}
+	for _, pl in ipairs(S.playlists) do
+		if type(pl) == "table" and type(pl.name) == "string" then pl.items = songs(pl.items); lists[#lists + 1] = pl end
+	end
+	S.playlists = lists
+	for k, t in pairs(S.stats) do
+		if type(t) ~= "table" or type(t.p) ~= "number" or type(t.s) ~= "number" then S.stats[k] = nil end
+	end
+	local function int(v, lo, hi, def) return (type(v) == "number" and v % 1 == 0 and v >= lo and v <= hi) and v or def end
+	S.tab, S.layout, S.vizMode = int(S.tab, 1, 9, 1), int(S.layout, 1, 3, 2), int(S.vizMode, 1, 4, 1)
+	for _, k in ipairs({"cacc", "cbg"}) do
+		local c = S[k]
+		if not (type(c[1]) == "number" and type(c[2]) == "number" and type(c[3]) == "number") then
+			S[k] = k == "cacc" and {255, 70, 90} or {28, 13, 17}
+		end
+	end
+end
 
-local toast, noSaveWarned
+local toast, noSaveWarned, saveErrWarned
 local function save()
 	if not writefile then
 		if not noSaveWarned and toast then noSaveWarned = true; toast(I18N[S.lang].n_nosave or I18N.en.n_nosave, "err") end
 		return
 	end
-	pcall(function() writefile(FILE, HS:JSONEncode(S)) end)
+	local ok, err = pcall(function() writefile(FILE, HS:JSONEncode(S)) end)
+	if not ok and not saveErrWarned then saveErrWarned = true; warn("[XMP] ayarlar kaydedilemedi: " .. tostring(err)) end
 end
 
 ---------------------------------------------------------------- dil sistemi
@@ -1146,8 +1178,12 @@ local function T(key, ...)
 	return s
 end
 local langHooks, themeHooks = {}, {}
-local function onLang(fn) langHooks[#langHooks + 1] = fn; pcall(fn) end
-local function applyLang() for _, f in ipairs(langHooks) do pcall(f) end end
+local function safe(fn)
+	local ok, err = pcall(fn)
+	if not ok then warn("[XMP] " .. tostring(err)) end
+end
+local function onLang(fn) langHooks[#langHooks + 1] = fn; safe(fn) end
+local function applyLang() for _, f in ipairs(langHooks) do safe(f) end end
 
 ---------------------------------------------------------------- tema / renk
 local THEMES = {
@@ -1171,8 +1207,13 @@ local function curTheme()
 	return THEMES[S.theme] or THEMES[3]
 end
 local reg, regSet = {}, {}
+local palette
 local strokeGrad
-local function R(o, p, k) reg[#reg + 1] = {o, p, k}; regSet[o] = true; return o end
+local function R(o, p, k)
+	reg[#reg + 1] = {o, p, k}; regSet[o] = true
+	if palette then o[p] = palette[k] end
+	return o
+end
 local function applyTheme()
 	TH = curTheme()
 	local bg = TH.bg
@@ -1181,6 +1222,7 @@ local function applyTheme()
 		bg = Color3.fromHSV(h, math.min(s, 0.25) * 0.5, 0.95)
 	end
 	local c = {acc = TH.acc, bg = bg, bg2 = S.light and bg:Lerp(Color3.new(0, 0, 0), 0.06) or bg:Lerp(Color3.new(1, 1, 1), 0.08)}
+	palette = c
 	for _, r in ipairs(reg) do if r[1].Parent then r[1][r[2]] = c[r[3]] end end
 	if strokeGrad then
 		strokeGrad.Color = ColorSequence.new({ColorSequenceKeypoint.new(0, TH.acc), ColorSequenceKeypoint.new(0.5, Color3.new(1, 1, 1)), ColorSequenceKeypoint.new(1, TH.acc)})
@@ -1236,8 +1278,9 @@ local function label(par, text, size, pos, ts, color, font, align)
 end
 local function uiSound(id, vol, speed)
 	pcall(function()
-		local s = N("Sound", {SoundId = id, Volume = vol or 0.5, PlaybackSpeed = speed or 1}, SoundService)
+		local s = N("Sound", {SoundId = id, Volume = vol or 0.5, PlaybackSpeed = speed or 1})
 		s:SetAttribute("XMP", true)
+		s.Parent = SoundService
 		s:Play()
 		task.delay(3, function() s:Destroy() end)
 	end)
@@ -1264,7 +1307,11 @@ end
 
 ---------------------------------------------------------------- GUI kökü
 local parent = (gethui and gethui()) or (pcall(function() return game:GetService("CoreGui").Name end) and game:GetService("CoreGui")) or LP:WaitForChild("PlayerGui")
-local Gui = N("ScreenGui", {Name = "XMusicPlayer", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999}, parent)
+local Gui = N("ScreenGui", {Name = "XMusicPlayer", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999})
+if not pcall(function() Gui.Parent = parent end) then
+	parent = LP:WaitForChild("PlayerGui")
+	Gui.Parent = parent
+end
 
 local function makeDraggable(obj, target, onEnd, canStart)
 	target = target or obj
@@ -1274,17 +1321,17 @@ local function makeDraggable(obj, target, onEnd, canStart)
 		if canStart and not canStart(i) then return end
 		local start, orig = i.Position, target.Position
 		info.dist = 0
-		local conn
+		local conn, endConn
 		conn = UIS.InputChanged:Connect(function(ii)
-			if ii.UserInputType == Enum.UserInputType.MouseMovement or ii.UserInputType == Enum.UserInputType.Touch then
+			if ii == i or (i.UserInputType == Enum.UserInputType.MouseButton1 and ii.UserInputType == Enum.UserInputType.MouseMovement) then
 				local d = ii.Position - start
 				info.dist = math.max(info.dist, d.Magnitude)
 				target.Position = UDim2.new(orig.X.Scale, orig.X.Offset + d.X, orig.Y.Scale, orig.Y.Offset + d.Y)
 			end
 		end)
-		i.Changed:Connect(function()
-			if i.UserInputState == Enum.UserInputState.End then
-				conn:Disconnect()
+		endConn = i.Changed:Connect(function()
+			if i.UserInputState == Enum.UserInputState.End or i.UserInputState == Enum.UserInputState.Cancel then
+				conn:Disconnect(); endConn:Disconnect()
 				if info.dist > 0 and onEnd then onEnd() end
 			end
 		end)
@@ -1327,6 +1374,8 @@ loopTween(mainTweens, strokeGrad, 6, {Rotation = 360})
 local Scale = N("UIScale", {Scale = S.scale}, Main)
 if S.mainPos then pcall(function() Main.Position = unpackPos(S.mainPos) end) end
 
+local syncShadow
+do
 -- menü gölgesi (derinlik): Main'in arkasında, konum/ölçek/görünürlüğü ona bağlı
 local Shadow = N("Frame", {Size = UDim2.fromOffset(0, 0), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, ZIndex = 0}, Gui)
 local shadowScale = N("UIScale", {Scale = 1}, Shadow)
@@ -1335,7 +1384,7 @@ for k = 1, 4 do
 		BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.78 + k * 0.05, BorderSizePixel = 0, ZIndex = 0}, Shadow)
 	round(f, 14 + k * 4)
 end
-local function syncShadow()
+function syncShadow()
 	Shadow.Visible = Main.Visible
 	Shadow.Position = Main.Position
 	Shadow.Size = Main.Size
@@ -1345,11 +1394,11 @@ Main:GetPropertyChangedSignal("Position"):Connect(syncShadow)
 Main:GetPropertyChangedSignal("Visible"):Connect(syncShadow)
 Main:GetPropertyChangedSignal("Size"):Connect(syncShadow)
 Scale:GetPropertyChangedSignal("Scale"):Connect(syncShadow)
+end
 
-local scrolls_ = scrolls
 makeDraggable(Main, nil, function() S.mainPos = packPos(Main.Position); save() end, function(i)
 	local p = i.Position
-	for _, sf in ipairs(scrolls_) do
+	for _, sf in ipairs(scrolls) do
 		if sf.Parent and sf.Parent.Visible then
 			local a, z = sf.AbsolutePosition, sf.AbsoluteSize
 			if p.X >= a.X and p.X <= a.X + z.X and p.Y >= a.Y and p.Y <= a.Y + z.Y then return false end
@@ -1358,6 +1407,8 @@ makeDraggable(Main, nil, function() S.mainPos = packPos(Main.Position); save() e
 	return true
 end)
 
+local applyOpacity
+do
 -- arka plan: kara delik
 local BG = N("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(6, 4, 8), BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 0}, Main)
 round(BG, 14)
@@ -1388,7 +1439,7 @@ end
 local bgDim = N("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45, BorderSizePixel = 0}, BG)
 for _, d in ipairs(BG:GetDescendants()) do bgSet[d] = true end
 bgSet[BG] = true
-local function applyOpacity()
+function applyOpacity()
 	local o = math.clamp(S.opacity, 0.35, 1)
 	Main.BackgroundTransparency = 1 - o
 	BG.BackgroundTransparency = 1 - o
@@ -1397,10 +1448,12 @@ local function applyOpacity()
 	if bgImg then bgImg.ImageTransparency = 1 - o end
 	bgDim.BackgroundTransparency = (S.light and 0.2 or 0.45) + (1 - o) * 0.55
 end
+end
 
 -- üst bar
 local Header = N("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1}, Main)
 local logoAsset = resolveImage(CONFIG.LOGO_IMAGE, "XMP_logo.png")
+do
 local logo
 if logoAsset then
 	logo = N("ImageLabel", {Image = logoAsset, Size = UDim2.fromOffset(38, 38), Position = UDim2.fromOffset(8, 3), BackgroundTransparency = 1}, Header)
@@ -1419,6 +1472,7 @@ loopTween(mainTweens, logoScale, 0.9, {Scale = 1.08}, Enum.EasingStyle.Sine, tru
 label(Header, "X Music Player", UDim2.new(0, 170, 0, 24), UDim2.new(0, 52, 0, 4), 18, Color3.new(1, 1, 1), Enum.Font.GothamBlack)
 local sub = label(Header, "by XTurkX+Rip", UDim2.new(0, 150, 0, 14), UDim2.new(0, 52, 0, 26), 11, Color3.fromRGB(170, 170, 200))
 R(sub, "TextColor3", "acc")
+end
 
 local function Btn(par, text, size, pos, cb, key)
 	local b = N("TextButton", {
@@ -1449,6 +1503,7 @@ local closeBtn = Btn(Header, "✕", UDim2.fromOffset(34, 30), UDim2.new(1, -44, 
 closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 70)
 local mini = Btn(Header, "–", UDim2.fromOffset(34, 30), UDim2.new(1, -83, 0, 7), function() end)
 
+do
 -- bildirim (toast)
 local toastFrame = N("Frame", {Size = UDim2.new(1, -24, 0, 36), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, 270),
 	BackgroundColor3 = Color3.fromRGB(40, 50, 90), BorderSizePixel = 0, Visible = false, ZIndex = 60}, Main)
@@ -1456,9 +1511,10 @@ round(toastFrame, 8); regSet[toastFrame] = true
 local toastLbl = N("TextLabel", {Size = UDim2.new(1, -12, 1, 0), Position = UDim2.fromOffset(6, 0), BackgroundTransparency = 1, TextWrapped = true,
 	Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = Color3.new(1, 1, 1), ZIndex = 61}, toastFrame)
 regSet[toastLbl] = true
-local toastTok = 0
+local toastTok, toastTweens = 0, {}
 function toast(msg, kind)
 	if not S.opt.toasts and kind ~= "err" then return end
+	for _, tw in ipairs(toastTweens) do tw:Cancel() end
 	toastLbl.Text = msg
 	toastFrame.BackgroundColor3 = (kind == "err" and Color3.fromRGB(150, 30, 45)) or (kind == "ok" and Color3.fromRGB(25, 110, 70)) or Color3.fromRGB(40, 50, 100)
 	toastFrame.BackgroundTransparency, toastLbl.TextTransparency = 0.05, 0
@@ -1467,10 +1523,14 @@ function toast(msg, kind)
 	local my = toastTok
 	task.delay(kind == "err" and 4.5 or 2.5, function()
 		if toastTok ~= my then return end
-		TS:Create(toastFrame, TweenInfo.new(0.3), {BackgroundTransparency = 1}):Play()
-		TS:Create(toastLbl, TweenInfo.new(0.3), {TextTransparency = 1}):Play()
+		toastTweens = {
+			TS:Create(toastFrame, TweenInfo.new(0.3), {BackgroundTransparency = 1}),
+			TS:Create(toastLbl, TweenInfo.new(0.3), {TextTransparency = 1}),
+		}
+		for _, tw in ipairs(toastTweens) do tw:Play() end
 		task.delay(0.3, function() if toastTok == my then toastFrame.Visible = false end end)
 	end)
+end
 end
 
 -- sekmeler (kaydırılabilir şerit)
@@ -1502,6 +1562,7 @@ local function showTab(i)
 	paintTabs()
 	if Bar then Bar.Visible = (i <= 4) end
 	if updateLoop then updateLoop() end
+	savedScroll[TabStrip] = nil
 	restoreScrolls()
 	if tabBtns[i] then
 		local b = tabBtns[i]
@@ -1575,6 +1636,7 @@ end
 
 ---------------------------------------------------------------- ses motoru (iki Sound arasında yumuşak geçiş)
 local snd
+local kbMuted = false
 local allSnds = {}
 local cur, curKind, lastTok, failStreak = 0, "music", nil, 0
 local baseKind, baseCur
@@ -1584,8 +1646,9 @@ local playIndex, nextSong
 local Mini, miniFill
 
 local function newSound()
-	local s = N("Sound", {Name = "XMP_Main", Volume = S.vol}, SoundService)
+	local s = N("Sound", {Name = "XMP_Main", Volume = S.vol})
 	s:SetAttribute("XMP", true)
+	s.Parent = SoundService
 	local fx = N("EqualizerSoundEffect", {}, s)
 	fx.LowGain, fx.MidGain, fx.HighGain = S.eq.low, S.eq.mid, S.eq.high
 	allSnds[s] = fx
@@ -1633,12 +1696,13 @@ end
 
 -- çalmayan ID'yi tespit et (ses çalmadan yükleme testi)
 local function probe(id)
-	local s = N("Sound", {SoundId = "rbxassetid://" .. tostring(id), Volume = 0, Name = "XMP_Probe"}, SoundService)
+	local s = N("Sound", {SoundId = "rbxassetid://" .. tostring(id), Volume = 0, Name = "XMP_Probe"})
 	s:SetAttribute("XMP", true)
+	s.Parent = SoundService
 	local status
 	task.spawn(function() pcall(function() ContentProvider:PreloadAsync({s}, function(_, st) status = st end) end) end)
 	local t0, ok = os.clock(), false
-	while os.clock() - t0 < 6 do
+	while os.clock() - t0 < 10 do
 		if s.IsLoaded and s.TimeLength > 0 then ok = true; break end
 		if status then
 			local st = tostring(status)
@@ -1653,15 +1717,16 @@ local function mark(id, ok)
 	local k = tostring(id)
 	if ok then S.ok[k] = true; S.bad[k] = nil else S.bad[k] = true; S.ok[k] = nil end
 end
-local testing = false
+local testing = false -- çalışan testin kimliği (false = test yok)
 local function runTest(list, progress, finish)
 	if testing then testing = false; return end
-	testing = true
+	local run = {}
+	testing = run
 	task.spawn(function()
-		local total, idx, done, broken, alive = #list, 0, 0, 0, 6
-		for _ = 1, 6 do
+		local total, idx, done, broken, alive = #list, 0, 0, 0, 3
+		for _ = 1, 3 do -- aynı anda 3 istek: HTTP 429 riskini azaltır
 			task.spawn(function()
-				while testing do
+				while testing == run do
 					idx += 1
 					local s = list[idx]
 					if not s then break end
@@ -1669,14 +1734,17 @@ local function runTest(list, progress, finish)
 					mark(s[2], ok)
 					if not ok then broken += 1 end
 					done += 1
-					progress(done, total)
+					if testing == run then progress(done, total) end
+					task.wait(0.2)
 				end
 				alive -= 1
 			end)
 		end
 		while alive > 0 do task.wait(0.2) end
-		local stopped = not testing
+		if testing and testing ~= run then return end -- yeni bir test başlamış
+		local stopped = testing ~= run
 		testing = false
+		if not Gui.Parent then return end
 		save()
 		finish(broken, done, total, stopped)
 	end)
@@ -1704,8 +1772,8 @@ local function watchLoad(tok, s)
 	local status
 	local mySnd = snd
 	task.spawn(function() pcall(function() ContentProvider:PreloadAsync({mySnd}, function(_, st) status = st end) end) end)
-	local t0 = os.clock()
-	while lastTok == tok and os.clock() - t0 < 7 do
+	local t0, failed = os.clock(), false
+	while lastTok == tok and os.clock() - t0 < 10 do
 		if mySnd.IsLoaded and mySnd.TimeLength > 0 then
 			failStreak = 0
 			if S.bad[tostring(s[2])] then S.bad[tostring(s[2])] = nil; refreshLists_() end
@@ -1717,12 +1785,13 @@ local function watchLoad(tok, s)
 		end
 		if status then
 			local st = tostring(status)
-			if st:find("Failure") or st:find("TimedOut") then break end
+			if st:find("Failure") then failed = true; break end
+			if st:find("TimedOut") then break end
 		end
 		task.wait(0.15)
 	end
 	if lastTok ~= tok then return end
-	mark(s[2], false)
+	if failed then mark(s[2], false) end
 	failStreak += 1
 	nowLbl.Text = "⚠ " .. s[1]
 	toast(T("e_fail", s[1]) .. "\n" .. T("e_reason"), "err")
@@ -1748,7 +1817,7 @@ function playIndex(i, kind, fade)
 	if fade and S.fade > 0 then
 		local old, dur = snd, math.max(0.5, S.fade)
 		snd = newSound(); snd.Volume = 0
-		TS:Create(snd, TweenInfo.new(dur), {Volume = S.vol}):Play()
+		TS:Create(snd, TweenInfo.new(dur), {Volume = kbMuted and 0 or S.vol}):Play()
 		TS:Create(old, TweenInfo.new(dur), {Volume = 0}):Play()
 		task.delay(dur + 0.2, function() pcall(function() old:Stop(); allSnds[old] = nil; old:Destroy() end) end)
 	else
@@ -1781,7 +1850,9 @@ function nextSong(auto, fade)
 		if adhocList then
 			local nxt = idx + 1
 			if nxt > #adhoc then
-				if S.loop then nxt = 1 else snd:Stop(); playBtn.Text = "▶"; updateLoop(); return end
+				if S.loop then nxt = 1
+				elseif fade then return -- son şarkı kesilmesin
+				else snd:Stop(); playBtn.Text = "▶"; updateLoop(); return end
 			end
 			playIndex(nxt, "adhoc", fade)
 			return
@@ -1791,6 +1862,7 @@ function nextSong(auto, fade)
 	local L = listOf(kind); if #L == 0 then return end
 	local nxt = S.shuffle and math.random(1, #L) or (idx + 1)
 	if not S.loop and not S.shuffle and nxt > #L then
+		if fade then return end -- son şarkı kesilmesin
 		snd:Stop(); playBtn.Text = "▶"; updateLoop(); return
 	end
 	if S.opt.hidebad then
@@ -1809,7 +1881,12 @@ end
 local function userNext() countSkip(); nextSong(false) end
 local function userPrev()
 	countSkip()
-	if curKind == "adhoc" and not adhocList then snd.TimePosition = 0 else playIndex(cur - 1) end
+	if curKind == "adhoc" and not adhocList then
+		snd.TimePosition = 0
+		if not snd.IsPlaying then snd:Play(); playBtn.Text = "⏸"; updateLoop() end
+	else
+		playIndex(cur - 1)
+	end
 end
 local function togglePlay()
 	if snd.IsPlaying then snd:Pause(); playBtn.Text = "▶"
@@ -1819,6 +1896,8 @@ local function togglePlay()
 	if refreshMini then refreshMini() end
 end
 
+local setMuteOthers
+do
 -- şarkı hariç tüm sesleri kapat (yoklama yok: her ses kendi Volume değişimini dinler)
 local muted = setmetatable({}, {__mode = "k"})
 local descConn
@@ -1832,7 +1911,7 @@ local function muteOne(o)
 		end)
 	end
 end
-local function setMuteOthers(on)
+function setMuteOthers(on)
 	S.muteOthers = on
 	muteBtn.Text = on and "🔇" or "🔊"
 	if on then
@@ -1846,6 +1925,7 @@ local function setMuteOthers(on)
 	save()
 end
 muteBtn.MouseButton1Click:Connect(function() setMuteOthers(not S.muteOthers) end)
+end
 
 ---------------------------------------------------------------- satır yardımcısı (Queue / ID / Broken / Lists)
 local function addRow(par, n, text, specs, sub)
@@ -1877,7 +1957,13 @@ local function newList(par, size, pos)
 	N("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, sf)
 	return sf
 end
-local function clearKids(sf) for _, c in ipairs(sf:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end end
+local function clearKids(sf)
+	for _, c in ipairs(sf:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+	for i = #reg, 1, -1 do
+		local o = reg[i][1]
+		if not o.Parent then regSet[o] = nil; table.remove(reg, i) end
+	end
+end
 
 local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
 local function copyText(txt, box, msg)
@@ -1885,8 +1971,10 @@ local function copyText(txt, box, msg)
 	else if box then pcall(function() box:CaptureFocus() end) end; toast(T("n_nocopy"), "info") end
 end
 
+local Picker, Detail, choosePlaylist, addToPlaylist, showDetail
+do
 ---------------------------------------------------------------- çalma listesi seçici + şarkı detay paneli
-local Picker = N("Frame", {Size = UDim2.new(0, 260, 0, 190), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+Picker = N("Frame", {Size = UDim2.new(0, 260, 0, 190), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
 	BackgroundColor3 = Color3.fromRGB(24, 24, 38), BorderSizePixel = 0, Visible = false, ZIndex = 50}, Main)
 round(Picker, 12); N("UIStroke", {Thickness = 1.5, Color = Color3.fromRGB(120, 120, 160), Transparency = 0.4}, Picker)
 local pickTitle = label(Picker, "", UDim2.new(1, -44, 0, 26), UDim2.fromOffset(12, 6), 14, nil, Enum.Font.GothamBold); pickTitle.ZIndex = 51
@@ -1894,7 +1982,7 @@ onLang(function() pickTitle.Text = "📁 " .. T("l_addtolist") end)
 local pickList = newList(Picker, UDim2.new(1, -16, 1, -42), UDim2.fromOffset(8, 34))
 Btn(Picker, "✕", UDim2.fromOffset(28, 26), UDim2.new(1, -36, 0, 5), function() Picker.Visible = false end).ZIndex = 52
 local pickCb
-local function choosePlaylist(cb)
+function choosePlaylist(cb)
 	if #S.playlists == 0 then toast(T("l_nolists"), "info"); return end
 	pickCb = cb
 	clearKids(pickList)
@@ -1908,7 +1996,7 @@ local function choosePlaylist(cb)
 	Picker.Visible = true
 	lightPass(Picker)
 end
-local function addToPlaylist(pi, s)
+function addToPlaylist(pi, s)
 	local pl = S.playlists[pi]; if not pl then return false end
 	for _, it in ipairs(pl.items) do if tostring(it[2]) == tostring(s[2]) then return false end end
 	pl.items[#pl.items + 1] = {s[1], s[2]}
@@ -1916,7 +2004,7 @@ local function addToPlaylist(pi, s)
 	return true
 end
 
-local Detail = N("Frame", {Size = UDim2.new(0, 320, 0, 214), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+Detail = N("Frame", {Size = UDim2.new(0, 320, 0, 214), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
 	BackgroundColor3 = Color3.fromRGB(24, 24, 38), BorderSizePixel = 0, Visible = false, ZIndex = 50}, Main)
 round(Detail, 12); N("UIStroke", {Thickness = 1.5, Color = Color3.fromRGB(120, 120, 160), Transparency = 0.4}, Detail)
 local dName = label(Detail, "", UDim2.new(1, -52, 0, 24), UDim2.fromOffset(12, 8), 15, nil, Enum.Font.GothamBold); dName.ZIndex = 51
@@ -1966,13 +2054,15 @@ dBtn(6, "b_testone", "🧪 ", function()
 	end)
 end)
 dBtn(7, "b_copy", "📋 ", function() if dCur then copyText(dCur[2], dId) end end)
-local function showDetail(s, kind, idx)
+function showDetail(s, kind, idx)
 	dCur, dKind, dIdx = s, kind, idx
 	dRefresh()
 	Detail.Visible = true
 	lightPass(Detail)
 end
+end
 
+do
 ---------------------------------------------------------------- şarkı listesi sekmesi (Songs ve Troll için ortak): kategori, çoklu seçim, detay
 local CATS = {"All", "Upbeat", "Chill", "Pop", "Phonk", "Meme"}
 local function makeListTab(page, kind)
@@ -2017,8 +2107,11 @@ local function makeListTab(page, kind)
 	round(strip, 8)
 	stripLbl = label(strip, "", UDim2.new(0.34, 0, 1, 0), UDim2.fromOffset(8, 0), 12); stripLbl.ZIndex = 21
 	local function selectedItems()
-		local out = {}
-		for _, s in pairs(sel) do out[#out + 1] = s end
+		local out, seen = {}, {}
+		for _, s in ipairs(getList()) do
+			local key = tostring(s[2])
+			if sel[key] and not seen[key] then seen[key] = true; out[#out + 1] = s end
+		end
 		return out
 	end
 	local b1 = LBtn(strip, "b_queuesel", UDim2.new(0.34, -4, 0, 26), UDim2.new(0.34, 0, 0, 4), function()
@@ -2113,7 +2206,10 @@ local function makeListTab(page, kind)
 end
 songsTab = makeListTab(pages[1], "music")
 trollTab = makeListTab(pages[3], "troll")
+end
 
+local resetViz, loopConn
+do
 ---------------------------------------------------------------- oynatıcı çubuğu + görselleştirici modları
 Bar = N("Frame", {Size = UDim2.new(1, -20, 0, 58), Position = UDim2.new(0, 10, 0, 274), BorderSizePixel = 0}, Main)
 round(Bar, 10); R(Bar, "BackgroundColor3", "bg2")
@@ -2129,7 +2225,7 @@ for i = 1, VIZ_N do
 	local f = N("Frame", {Size = UDim2.fromOffset(3, 3), AnchorPoint = Vector2.new(0.5, 1), BorderSizePixel = 0, Visible = false}, vizArea)
 	round(f, 2); R(f, "BackgroundColor3", "acc"); vizPool[i] = f
 end
-local function resetViz()
+function resetViz()
 	for i, f in ipairs(vizPool) do
 		if S.opt.viz and S.vizMode == 1 then
 			f.Visible = true; f.AnchorPoint = Vector2.new(0.5, 1); f.Size = UDim2.fromOffset(3, 2); f.Position = UDim2.fromOffset(4 + (i - 1) * 5.7, 26)
@@ -2179,7 +2275,7 @@ themeHooks[#themeHooks + 1] = function()
 end
 
 -- tek hafif döngü: yalnızca çalarken + (menü açık ve çubuk görünür ya da mini oynatıcı görünür) ~15 Hz
-local loopConn, accum = nil, 0
+local accum = 0
 local function loopStep(dt)
 	accum += dt
 	if accum < 0.066 then return end
@@ -2200,7 +2296,9 @@ function updateLoop()
 		resetViz()
 	end
 end
+end
 
+do
 ---------------------------------------------------------------- SEKME 2: çalma listeleri
 local P2 = pages[2]
 local plView
@@ -2240,10 +2338,14 @@ end
 LBtn(P2, "b_create", UDim2.fromOffset(82, 30), UDim2.new(1, -82, 0, 0), function()
 	local nm = plName.Text:gsub("^%s+", ""):gsub("%s+$", "")
 	if nm == "" then return end
-	S.playlists[#S.playlists + 1] = {name = nm:sub(1, 24), items = {}}
+	local cut = utf8.offset(nm, 25) -- bayt değil karakter say (UTF-8)
+	if cut then nm = nm:sub(1, cut - 1) end
+	S.playlists[#S.playlists + 1] = {name = nm, items = {}}
 	plName.Text = ""; plView = nil; save(); refreshLists()
 end, "acc", "➕ ")
+end
 
+do
 ---------------------------------------------------------------- SEKME 4: kuyruk + geçmiş + en çok dinlenen
 local P4 = pages[4]
 local qView = "queue"
@@ -2300,7 +2402,9 @@ function refreshQueue()
 	setCanvas(QList, pos)
 	if S.light or S.font ~= "GothamMedium" then lightPass(QList) end
 end
+end
 
+do
 ---------------------------------------------------------------- SEKME 5: ID'ler (müzik + troll)
 local P5 = pages[5]
 local idSearch = N("TextBox", {
@@ -2349,7 +2453,9 @@ function refreshIds(keep)
 	if S.light or S.font ~= "GothamMedium" then lightPass(IDList) end
 end
 idSearch:GetPropertyChangedSignal("Text"):Connect(debounce(function() idShown = 40; refreshIds() end, 0.25))
+end
 
+do
 ---------------------------------------------------------------- SEKME 6: bozuk şarkılar + hepsini test et
 local P6 = pages[6]
 local testBtn, testStatus, testFill
@@ -2407,7 +2513,9 @@ function refreshBroken()
 	setCanvas(BList, pos)
 	if S.light or S.font ~= "GothamMedium" then lightPass(BList) end
 end
+end
 
+do
 ---------------------------------------------------------------- SEKME 7: sohbet (sunucu + moderasyon)
 local P7 = pages[7]
 local Chat = trackScroll(N("ScrollingFrame", {Size = UDim2.new(1, 0, 1, -38), BackgroundColor3 = Color3.fromRGB(22, 22, 36), BorderSizePixel = 0,
@@ -2514,7 +2622,10 @@ else
 		end
 	end)
 end
+end
 
+local volRender, applyLayout, IntroGui, killAll
+do
 ---------------------------------------------------------------- SEKME 8: ayarlar
 local P8 = trackScroll(N("ScrollingFrame", {
 	Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4,
@@ -2541,18 +2652,27 @@ local function Slider(key, min, max, getv, setv, fmt, onDone)
 		lbl.Text = (type(key) == "function" and key() or T(key)) .. ": " .. string.format(fmt or "%.2f", v)
 	end
 	onLang(function() render(getv()) end)
+	local ax, aw = 0, 1 -- sürükleme başındaki konum (boyut kaydırıcısı titremesin)
 	local function fromX(x)
-		local v = min + (max - min) * math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		local v = min + (max - min) * math.clamp((x - ax) / aw, 0, 1)
 		setv(v); render(getv())
 	end
 	bar.InputBegan:Connect(function(i)
 		if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then return end
+		ax, aw = bar.AbsolutePosition.X, math.max(bar.AbsoluteSize.X, 1)
+		P8.ScrollingEnabled = false -- mobilde kaydırırken liste oynamasın
 		fromX(i.Position.X)
-		local conn = UIS.InputChanged:Connect(function(ii)
-			if ii.UserInputType == Enum.UserInputType.MouseMovement or ii.UserInputType == Enum.UserInputType.Touch then fromX(ii.Position.X) end
+		local conn, endConn
+		conn = UIS.InputChanged:Connect(function(ii)
+			if ii == i or (i.UserInputType == Enum.UserInputType.MouseButton1 and ii.UserInputType == Enum.UserInputType.MouseMovement) then fromX(ii.Position.X) end
 		end)
-		i.Changed:Connect(function()
-			if i.UserInputState == Enum.UserInputState.End then conn:Disconnect(); if onDone then onDone() end; save() end
+		endConn = i.Changed:Connect(function()
+			if i.UserInputState == Enum.UserInputState.End or i.UserInputState == Enum.UserInputState.Cancel then
+				conn:Disconnect(); endConn:Disconnect()
+				P8.ScrollingEnabled = true
+				if onDone then onDone() end
+				save()
+			end
 		end)
 	end)
 	return function() render(getv()) end
@@ -2577,6 +2697,7 @@ local function gridItem(rows, cellH, cols, cellPad)
 	return f
 end
 
+do
 -- Dil
 header("l_lang")
 local LANGS = {
@@ -2594,19 +2715,21 @@ for i, l in ipairs(LANGS) do
 end
 themeHooks[#themeHooks + 1] = paintLangs
 paintLangs()
+end
 
 -- Ses, boyut, saydamlık
 header("l_options")
-local volRender = Slider("l_volume", 0, 1, function() return S.vol end, function(v) S.vol = v; snd.Volume = v end)
+volRender = Slider("l_volume", 0, 1, function() return S.vol end, function(v) kbMuted = false; S.vol = v; snd.Volume = v end)
 local setSize = Slider("l_size", 0.5, 1.5, function() return S.scale end, function(v) S.scale = v; Scale.Scale = v end)
 Slider("l_opacity", 0.35, 1, function() return S.opacity end, function(v) S.opacity = v; applyOpacity() end)
 Slider("o_crossfade", 0, 8, function() return S.fade end, function(v) S.fade = math.floor(v * 2 + 0.5) / 2 end, "%.1f")
 
+do
 -- Yerleşim ve cihaz
 header("l_layout")
 local layItem = gridItem(1, 30, 5)
 local layBtns = {}
-local function applyLayout() Main.Size = UDim2.fromOffset(LAYOUT_W[S.layout] or 480, 360) end
+function applyLayout() Main.Size = UDim2.fromOffset(LAYOUT_W[S.layout] or 480, 360) end
 local function paintLay() for i, b in ipairs(layBtns) do setC(b, (i == S.layout) and TH.acc or Color3.fromRGB(42, 42, 64)) end end
 for i, txt in ipairs({"S", "M", "L"}) do
 	local b = Btn(layItem, txt, UDim2.new(), nil, function() S.layout = i; applyLayout(); paintLay(); save() end)
@@ -2617,7 +2740,9 @@ local mobB = Btn(layItem, "📱", UDim2.new(), nil, function() S.scale = 0.75; S
 pcB.LayoutOrder, mobB.LayoutOrder = 4, 5
 themeHooks[#themeHooks + 1] = paintLay
 paintLay()
+end
 
+do
 -- Renkler ve tema editörü
 header("l_color")
 local colorItem = item(2 * 28 + 6)
@@ -2650,7 +2775,9 @@ for i, name in ipairs(FONTS) do
 end
 themeHooks[#themeHooks + 1] = paintFonts
 paintFonts()
+end
 
+do
 -- Görselleştirici + ekolayzer
 header("o_vizmode")
 local vizItem = gridItem(1, 30, 4)
@@ -2678,6 +2805,7 @@ for i, p in ipairs({{"l_flat", 0, 0, 0}, {"l_bassboost", 8, 0, -2}, {"l_vocal", 
 	b.LayoutOrder = i
 end
 LBtn(item(28), "b_reset", UDim2.new(1, -6, 0, 28), UDim2.new(), function() setEq(0, 0, 0) end)
+end
 
 -- Seçenekler
 header("l_options")
@@ -2690,6 +2818,7 @@ optToggle("o_hidebad", "hidebad", function() refreshLists_() end)
 optToggle("o_mini", "mini")
 optToggle("o_keys", "keys")
 
+do
 -- Şarkı ekle (yinelenen kontrolü)
 header("l_addsongs")
 local bulkItem = item(76)
@@ -2701,13 +2830,15 @@ local bulk = N("TextBox", {
 local function importText(txt)
 	local known = knownIds()
 	local added, dup = 0, 0
+	txt = tostring(txt):gsub("\239\187\191", "") -- UTF-8 BOM
 	for line in txt:gmatch("[^\r\n]+") do
-		local n, id = line:match("^(.-)%s*|%s*(%d+)%s*$")
-		if n and n ~= "" and id then
+		local n, id = line:match("^%s*(.-)%s*|%s*(%d+)%s*$")
+		if n and n ~= "" and id and utf8.len(n) then
 			if known[id] then
 				if S.removed[id] then S.removed[id] = nil; added += 1 else dup += 1 end
 			else
 				known[id] = true
+				S.removed[id] = nil
 				S.custom[#S.custom + 1] = {n, tonumber(id)}
 				added += 1
 			end
@@ -2731,10 +2862,16 @@ LBtn(addItem, "b_url", UDim2.new(0.5, -4, 0, 30), UDim2.new(0.5, 0, 0, 0), funct
 		toast(T("n_urlfail"), "err")
 	end
 end, nil, "🌐 ")
+end
 
-local IntroGui
-local function killAll()
-	pcall(function() setMuteOthers(false) end)
+function killAll()
+	lastTok, testing = nil, false
+	pcall(function()
+		local keep = S.muteOthers
+		setMuteOthers(false)
+		S.muteOthers = keep -- tercih kayıtlı kalsın
+		save()
+	end)
 	pcall(function() CAS:UnbindAction("XMP_keys") end)
 	pcall(function() for s in pairs(allSnds) do s:Destroy() end end)
 	pcall(function() if loopConn then loopConn:Disconnect() end end)
@@ -2744,6 +2881,7 @@ end
 pcall(function() if getgenv then getgenv().XMP_Kill = killAll end end)
 local killBtn = LBtn(item(34), "b_kill", UDim2.new(1, -6, 0, 34), UDim2.new(), killAll, nil, "⛔ ")
 killBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 70); regSet[killBtn] = true
+end
 
 ---------------------------------------------------------------- SEKME 9: yardım
 local P9 = trackScroll(N("ScrollingFrame", {
@@ -2764,8 +2902,10 @@ do
 	end
 end
 
+local Ball, ballDrag, showMenu
+do
 ---------------------------------------------------------------- X topu, mini oynatıcı, aç/kapat
-local Ball = N("TextButton", {
+Ball = N("TextButton", {
 	Text = "X", Size = UDim2.fromOffset(54, 54), AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, Visible = false,
 	TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack, TextSize = 27, AutoButtonColor = false, ZIndex = 5,
 }, Gui)
@@ -2774,9 +2914,8 @@ local ballStroke = N("UIStroke", {Thickness = 2, Color = Color3.new(1, 1, 1), Tr
 loopTween(ballTweens, Ball, 3, {Rotation = 360})
 loopTween(ballTweens, ballStroke, 0.7, {Thickness = 4}, Enum.EasingStyle.Sine, true)
 Ball.Position = S.ballPos and unpackPos(S.ballPos) or UDim2.new(0, 60, 0.5, 0)
-local ballDrag = makeDraggable(Ball, nil, function() S.ballPos = packPos(Ball.Position); save() end)
+ballDrag = makeDraggable(Ball, nil, function() S.ballPos = packPos(Ball.Position); save() end)
 
-local showMenu
 Mini = N("Frame", {Size = UDim2.fromOffset(232, 46), AnchorPoint = Vector2.new(0.5, 1), Position = S.miniPos and unpackPos(S.miniPos) or UDim2.new(0.5, 0, 1, -24),
 	BackgroundColor3 = Color3.fromRGB(24, 24, 38), BorderSizePixel = 0, Visible = false, ZIndex = 8}, Gui)
 round(Mini, 12)
@@ -2834,9 +2973,9 @@ end
 closeBtn.MouseButton1Click:Connect(function() showMenu(false) end)
 mini.MouseButton1Click:Connect(function() showMenu(false) end)
 Ball.MouseButton1Click:Connect(function() if ballDrag.dist < 8 then showMenu(true) end end)
+end
 
 -- klavye kısayolları (menü açıkken): Boşluk, ←/→, ↑/↓, M
-local kbMuted = false
 CAS:BindActionAtPriority("XMP_keys", function(_, state, input)
 	if state ~= Enum.UserInputState.Begin then return Enum.ContextActionResult.Pass end
 	if not S.opt.keys or not Main.Visible or UIS:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
@@ -2845,6 +2984,7 @@ CAS:BindActionAtPriority("XMP_keys", function(_, state, input)
 	elseif k == Enum.KeyCode.Left then userPrev()
 	elseif k == Enum.KeyCode.Right then userNext()
 	elseif k == Enum.KeyCode.Up or k == Enum.KeyCode.Down then
+		kbMuted = false
 		S.vol = math.clamp(S.vol + (k == Enum.KeyCode.Up and 0.05 or -0.05), 0, 1)
 		snd.Volume = S.vol; volRender(); save()
 	elseif k == Enum.KeyCode.M then
@@ -2936,16 +3076,22 @@ local function playIntro(onDone)
 	local sfx = {{0, 0.7}, {2.3, 0.9}, {3.4, 1.1}, {4.2, 1.3}, {4.8, 1.6}}
 	local sfxI = 1
 	local t0, opened, ended, conn, flashed = os.clock(), false, false, nil, false
+	local function done()
+		if not Gui.Parent then return end -- script kapatıldı
+		local ok, err = pcall(onDone)
+		if not ok then warn("[XMP] menü açılamadı: " .. tostring(err)) end
+	end
 	local function finish()
 		if ended then return end
 		ended = true
 		if conn then conn:Disconnect() end
 		for _, tw in ipairs(introTweens) do pcall(function() tw:Cancel() end) end
-		if not opened then opened = true; pcall(onDone) end
+		if not opened then opened = true; done() end
 		if IntroGui then IntroGui:Destroy(); IntroGui = nil end
 	end
 	task.delay(9, finish)
 	conn = RS.RenderStepped:Connect(function()
+		if not Gui.Parent then finish(); return end
 		local t = os.clock() - t0
 		while sfx[sfxI] and t >= sfx[sfxI][1] do
 			uiSound("rbxasset://sounds/electronicpingshort.wav", 0.55, sfx[sfxI][2]); sfxI += 1
@@ -2976,7 +3122,7 @@ local function playIntro(onDone)
 			if introImg then TS:Create(introImg, TweenInfo.new(0.5), {ImageTransparency = 1}):Play() end
 			for _, d in ipairs(bg:GetChildren()) do if d:IsA("Frame") then d.Visible = false end end
 			track.Visible = false
-			pcall(onDone)
+			done()
 		end
 		if t >= T_END then finish() end
 	end)
@@ -3007,8 +3153,9 @@ if S.light or S.font ~= "GothamMedium" then lightPass(Main) end
 if S.muteOthers then setMuteOthers(true) end
 Main.Visible, Ball.Visible, Mini.Visible = false, false, false
 syncAnim()
-local ok = pcall(playIntro, function() showMenu(true, true) end)
+local ok, err = pcall(playIntro, function() showMenu(true, true) end)
 if not ok then
+	warn("[XMP] açılış ekranı atlandı: " .. tostring(err))
 	pcall(function() if IntroGui then IntroGui:Destroy(); IntroGui = nil end end)
 	showMenu(true)
 end
